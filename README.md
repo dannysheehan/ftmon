@@ -210,3 +210,9 @@ documentation together.
 
 FTMON v2 is available under the [MIT License](https://github.com/dannysheehan/ftmon/blob/main/LICENSE). The separately published
 original FTMON project retains its own GPLv2 license.
+
+## AI-assisted development
+
+The maintainer has used AI tools to help develop this project and update
+its documentation. The maintainer decides which changes to merge and
+remains responsible for the project.
