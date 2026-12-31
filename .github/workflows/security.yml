@@ -1,0 +1,120 @@
+---
+name: Shared repository security
+"on":
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "7 21 * * 0"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # Adapted from security-standards baseline a9478bd for CodeQL, Pages and tag publishing.
+  policy:
+    name: Workflow policy
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check workflow pins and least privilege
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/python3 -I -c 'import yaml'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y python3-yaml
+          fi
+          /usr/bin/python3 -I - <<'PY'
+          import re, yaml
+          from pathlib import Path
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          grants = {
+              ('codeql.yml', 'analyze'): {'contents': 'read', 'security-events': 'write'},
+              ('exchange.yml', 'deploy'): {'contents': 'read', 'pages': 'write', 'id-token': 'write'},
+              ('release.yml', 'publish-pypi'): {'id-token': 'write'},
+              ('release.yml', 'github-release'): {'contents': 'write'},
+          }
+          def image(value):
+              if isinstance(value, dict):
+                  value = value.get('image')
+              require(re.fullmatch(r'[^\s@]+@sha256:[0-9a-f]{64}', str(value)), 'Pin container image by digest')
+          def permissions(value):
+              require(value in ({}, {'contents': 'read'}, {'contents': 'none'}), 'Set explicit read-only permissions')
+          for path in Path('.github/workflows').glob('*.y*ml'):
+              require(not path.is_symlink(), 'Workflow symlink')
+              workflow = yaml.safe_load(path.read_text())
+              permissions(workflow.get('permissions'))
+              for name, job in workflow['jobs'].items():
+                  if 'permissions' in job:
+                      grant = grants.get((path.name, name))
+                      if grant and job['permissions'] == grant:
+                          if path.name == 'release.yml':
+                              events = workflow.get('on', workflow.get(True))
+                              require(events == {'push': {'tags': ['v*']}}, 'Release must be tag-only')
+                          if path.name == 'exchange.yml':
+                              require(job.get('if') == "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                                      'Restrict Pages deployment to main pushes')
+                      else:
+                          permissions(job['permissions'])
+                  if 'container' in job:
+                      image(job['container'])
+                  for service in job.get('services', {}).values():
+                      image(service)
+                  for step in [job, *job.get('steps', [])]:
+                      require(step.get('secrets') != 'inherit', 'Pass only named secrets')
+                      ref = step.get('uses', '')
+                      if ref.startswith('docker://'):
+                          image(ref[9:])
+                      elif ref and not ref.startswith('./'):
+                          require(re.fullmatch(r'[\w.-]+/[\w./-]+@[0-9a-f]{40}', ref), 'Pin actions by full SHA')
+                          if ref.lower().startswith('actions/checkout@'):
+                              require(step.get('with', {}).get('persist-credentials') is False, 'Disable checkout credentials')
+          require(Path('uv.lock').is_file(), 'Commit the Python lockfile')
+          PY
+
+  secrets:
+    name: Secret scan
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan committed history with a verified Gitleaks archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d)
+          curl --proto '=https' -fsSL --retry 3 --max-time 120 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tools/archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tools/archive" | sha256sum --check
+          tar -xzf "$tools/archive" -C "$tools" gitleaks
+          "$tools/gitleaks" git --redact=100 --no-banner --log-opts=HEAD .
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+  audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: dannysheehan/security-standards/.github/workflows/audit.yml@a9478bd500e423cc39338e2704eaad27adf8b951
+    with:
+      required-checks: '["Workflow policy", "Secret scan", "Dependency review", "test (3.11)", "test (3.13)", "windows (3.12)"]'
+      require-pr: true
