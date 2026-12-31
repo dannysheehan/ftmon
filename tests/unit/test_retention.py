@@ -231,9 +231,8 @@ class TestBaseline:
         )
 
         assert history is not None
-        assert [(point.ts, point.value) for point in history.points] == pytest.approx([
-            (b, 10.0), (b + 300, 15.0), (b + 600, 22.5)
-        ])
+        assert [point.ts for point in history.points] == [b, b + 300, b + 600]
+        assert [point.value for point in history.points] == pytest.approx([10.0, 15.0, 22.5])
         assert history.history_truncated is False
         assert history.baseline.half_life_s == 300.0
 

@@ -905,17 +905,17 @@ def build_server(paths: Paths):
                 adapter = adapters[annotation]
                 if key in hints:
                     field = schemas[annotation].copy()
-                    field["title"] = key.replace("_", " ").title()
                 else:
                     # Preserve the SDK's advertised schema for unannotated Any arguments.
-                    field = {"title": key, "type": "string"}
+                    field = {"type": "string"}
                 if param.default is Parameter.empty:
                     required.append(key)
                 else:
                     field["default"] = param.default
                 properties[key] = field
                 validators[key] = (annotation, adapter, param.default)
-            schema = {"properties": properties, "title": f"{name}Arguments", "type": "object"}
+            # MCP 2.4 omits generated model and field titles.
+            schema = {"properties": properties, "type": "object"}
             if required:
                 schema["required"] = required
             read_only = name not in {"define_monitor", "ack_incident"}
